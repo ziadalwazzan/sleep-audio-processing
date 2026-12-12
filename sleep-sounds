@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Wrapper: runs the analyzer with the project virtualenv, from anywhere.
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+export PYTHONPATH="$DIR${PYTHONPATH:+:$PYTHONPATH}"
+exec "$DIR/.venv/bin/python" -m sleepsounds "$@"

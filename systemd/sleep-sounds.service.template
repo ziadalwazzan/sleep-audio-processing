@@ -1,0 +1,21 @@
+# Installed by scripts/install-service.sh (placeholders are filled in for you).
+[Unit]
+Description=Sleep sound analyzer (watch inbox + serve reports)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@
+ExecStart=@REPO@/sleep-sounds run --port 8080
+Restart=on-failure
+RestartSec=10
+# The Pi also runs an AI agent: stay out of its way.
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=600M
+CPUQuota=150%
+
+[Install]
+WantedBy=multi-user.target
