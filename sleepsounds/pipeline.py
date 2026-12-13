@@ -45,10 +45,26 @@ def _clip_encoder(fmt: str) -> tuple[str, str, list[str]]:
     return "m4a", "aac", ["-movflags", "+faststart"]
 
 
-def _write_clip(pcm: np.ndarray, out: Path, codec: str, extra: list[str], bitrate: str, sr: int):
+def _encode(pcm: np.ndarray, out: Path, codec: str, extra: list[str], bitrate: str, sr: int):
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "s16le", "-ar", str(sr), "-ac", "1", "-i", "pipe:0",
            "-c:a", codec, "-b:a", bitrate, *extra, str(out)]
     subprocess.run(cmd, input=pcm.tobytes(), check=True)
+
+
+def _write_clip(pcm: np.ndarray, out: Path, codec: str, extra: list[str], bitrate: str, sr: int) -> Path | None:
+    """Write one clip; if the chosen encoder fails, fall back to AAC in .m4a (both play on iPhone Safari).
+    Returns the path written, or None if no clip could be written (the event is still reported)."""
+    try:
+        _encode(pcm, out, codec, extra, bitrate, sr)
+        return out
+    except (subprocess.CalledProcessError, OSError):
+        pass
+    alt = out.with_suffix(".m4a")
+    try:
+        _encode(pcm, alt, "aac", ["-movflags", "+faststart"], bitrate, sr)
+        return alt
+    except (subprocess.CalledProcessError, OSError):
+        return None
 
 
 def _write_wav(pcm: np.ndarray, out: Path, sr: int):
@@ -165,7 +181,10 @@ def process_file(path: Path, cfg: Config, transcribe: bool | None = None) -> Pat
         res = clf.classify(pcm)
         clip_pcm = _normalize(pcm) if cfg.normalize_clips else pcm
         clip_name = f"clips/{i + 1:04d}.{ext}"
-        _write_clip(clip_pcm, tmp_out / clip_name, codec, extra, cfg.clip_bitrate, sr)
+        written = _write_clip(clip_pcm, tmp_out / clip_name, codec, extra, cfg.clip_bitrate, sr)
+        clip_name = f"clips/{written.name}" if written else None
+        if written is None:
+            log(f"  WARNING: could not write the clip for event {i + 1}")
         talk = res["category_scores"].get("Talking", 0.0)
         if do_transcribe and (res["category"] == "Talking" or talk >= 0.30):
             w = work / f"ev{i + 1:04d}.wav"
@@ -181,6 +200,7 @@ def process_file(path: Path, cfg: Config, transcribe: bool | None = None) -> Pat
 
     # ---- speech to text -----------------------------------------------------------------
     transcripts: dict[int, str] = {}
+    languages: dict[int, str | None] = {}
     t0 = time.time()
     if wavs:
         order = sorted(wavs)
@@ -191,10 +211,16 @@ def process_file(path: Path, cfg: Config, transcribe: bool | None = None) -> Pat
                 break
             budget -= d
             chosen.append(i)
-        log(f"  transcribing {len(chosen)} speech clips with whisper.cpp ({cfg.whisper_model}) ...")
-        out = whisper.transcribe([wavs[i] for i in chosen], log)
+        log(f"  transcribing {len(chosen)} speech clips with whisper.cpp, {whisper.describe()} ...")
+        try:
+            out = whisper.transcribe([wavs[i] for i in chosen], log)
+        except Exception as e:   # transcription is optional: the clips and the report must survive any failure
+            log(f"  speech-to-text failed ({e}); the report is written without transcripts")
+            out = {}
         for i in chosen:
-            transcripts[i] = out.get(wavs[i], "")
+            r_ = out.get(wavs[i]) or {}
+            transcripts[i] = r_.get("text", "")
+            languages[i] = r_.get("language")
     t_whisper = time.time() - t0
     shutil.rmtree(work, ignore_errors=True)
 
@@ -212,12 +238,13 @@ def process_file(path: Path, cfg: Config, transcribe: bool | None = None) -> Pat
             "peak_db": round(ev.peak_db, 1), "above_floor_db": round(ev.peak_db - ev.floor_db, 1),
             "top_labels": r["top_labels"], "category_scores": r["category_scores"],
             "transcript": transcripts.get(i),
+            "language": languages.get(i),
             "clip": r["clip"], "clip_start_s": round(ev.start_s, 2),
         })
     summary = report.build_summary(
         source=path.name, night=night, start_dt=start_dt, start_how=start_how, duration=duration,
         events=ev_out, curve=curve, floor_median=floor_median, dropped=dropped,
-        classifier=clf.name, whisper=(cfg.whisper_model if do_transcribe else None),
+        classifier=clf.name, whisper=(whisper.describe() if do_transcribe else None),
         settings=cfg.to_dict(),
         runtime={"pass1_s": round(t_pass1, 1), "pass2_s": round(t_pass2, 1), "whisper_s": round(t_whisper, 1),
                  "total_s": round(time.time() - t_start, 1), "peak_rss_mb": round(peak_rss_mb(), 1)})

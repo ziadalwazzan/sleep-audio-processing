@@ -20,8 +20,9 @@ def _common(p: argparse.ArgumentParser):
     g = p.add_argument_group("speech to text")
     g.add_argument("--no-transcribe", action="store_true", help="skip whisper.cpp")
     g.add_argument("--max-transcribe", type=float, dest="max_transcribe_s", help="stop transcribing after this many seconds of speech clips (default 600)")
-    g.add_argument("--whisper-model", help="tiny.en (default, English) or tiny (multilingual, e.g. Arabic)")
-    g.add_argument("--language", dest="whisper_language", help="en (default), ar, auto, ...")
+    g.add_argument("--whisper-model", help="tiny (default, multilingual, Arabic + English auto-detected) or tiny.en (English only); base is an optional upgrade")
+    g.add_argument("--no-restrict-language", action="store_true", help="with --language auto, do not restrict detection to Arabic/English")
+    g.add_argument("--language", dest="whisper_language", help="auto (default: detect per clip), en, ar, ...")
     g = p.add_argument_group("other")
     g.add_argument("--reports-dir", type=Path)
     g.add_argument("--tz", help="time zone of the recording, e.g. Asia/Kuwait (default: this machine's)")
@@ -36,6 +37,8 @@ def _cfg(a: argparse.Namespace) -> Config:
             setattr(cfg, k, v)
     if getattr(a, "no_transcribe", False):
         cfg.transcribe = False
+    if getattr(a, "no_restrict_language", False):
+        cfg.whisper_restrict = False
     if getattr(a, "inbox", None):
         cfg.inbox_dir = a.inbox
     return cfg
@@ -128,6 +131,9 @@ def cmd_doctor(a):
         line(f, (cfg.models_dir / f).exists(), str(cfg.models_dir / f))
     w = Whisper(cfg)
     print(f"[{'ok' if w.available else '--'}] whisper.cpp (optional): {w.binary or 'not built'} / {w.model or 'no model'}")
+    if w.available:
+        print(f"     speech-to-text: {w.describe()}")
+        print(f"[{'ok' if w.langdet else '--'}] language helper (optional): {w.langdet or 'not built - auto detection will not be restricted to Arabic/English'}")
     import platform
     print(f"machine: {platform.machine()}  python {platform.python_version()}  reports: {cfg.reports_dir}")
     return 0 if ok else 1

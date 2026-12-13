@@ -48,8 +48,9 @@ class Config:
 
     # ---- speech to text ----------------------------------------------------
     transcribe: bool = True
-    whisper_model: str = field(default_factory=lambda: os.environ.get("SLEEP_WHISPER_MODEL", "tiny.en"))  # tiny.en or tiny (multilingual)
-    whisper_language: str = field(default_factory=lambda: os.environ.get("SLEEP_WHISPER_LANGUAGE", "en"))  # "auto", "ar", ... (multilingual model)
+    whisper_model: str = field(default_factory=lambda: os.environ.get("SLEEP_WHISPER_MODEL", "tiny"))  # multilingual tiny (default, Arabic+English auto) or tiny.en (English only)
+    whisper_language: str = field(default_factory=lambda: os.environ.get("SLEEP_WHISPER_LANGUAGE", "auto"))  # "auto" (default), "en", "ar", ...; English-only models always use en
+    whisper_restrict: bool = field(default_factory=lambda: os.environ.get("SLEEP_WHISPER_RESTRICT", "1") != "0")  # with auto: keep results within Arabic/English
     whisper_threads: int = 2
     whisper_batch: int = 16              # clips per whisper process (model is loaded once per batch)
     max_transcribe_s: float = 600.0      # stop transcribing after this many seconds of speech

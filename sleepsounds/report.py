@@ -29,7 +29,7 @@ tr:last-child td{border-bottom:0}
 .tl{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:12px;background:var(--card);border:1px solid var(--line)}
 .tl svg{display:block;min-width:900px;width:100%;height:auto}
 .tl a:hover rect{stroke:#fff;stroke-width:1}
-.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid var(--c);color:var(--tx);background:transparent;font-size:.82rem;cursor:pointer;font-family:inherit}
 .chip.on{background:var(--c);color:#0d1117;font-weight:600}
 .chip.static{cursor:default}
@@ -39,7 +39,10 @@ tr:last-child td{border-bottom:0}
 .ev-h{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
 .ev .cat{font-weight:650;color:var(--c)}.ev .t{font-variant-numeric:tabular-nums}
 .ev .m{color:var(--mut);font-size:.82rem}
-.ev .tr{margin:6px 0;font-style:italic;color:#f1e7c8}
+.ev .tr{margin:6px 0;font-style:italic;color:#f1e7c8;unicode-bidi:plaintext}
+.lang{display:inline-block;font-style:normal;font-size:.68rem;font-weight:700;letter-spacing:.04em;padding:0 6px;border-radius:6px;border:1px solid #6b7785;color:#cfd8e3;margin-inline-end:6px;vertical-align:1px}
+.say .tx{unicode-bidi:plaintext}
+.onlytalk{margin-inline-start:auto}
 .ev audio{width:100%;height:34px;margin-top:6px}
 .say{display:flex;gap:10px;padding:7px 0;border-bottom:1px solid var(--line)}.say:last-child{border:0}
 .say time{color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -54,17 +57,28 @@ tr:last-child td{border-bottom:0}
 JS = """
 (function(){
   var chips=document.querySelectorAll('.chip[data-f]'),evs=document.querySelectorAll('.ev'),active=null;
-  chips.forEach(function(c){c.addEventListener('click',function(){
-    var f=c.getAttribute('data-f');active=(active===f)?null:f;
+  function apply(f){
+    active=f;
     chips.forEach(function(x){x.classList.toggle('on',x.getAttribute('data-f')===active)});
     evs.forEach(function(e){e.style.display=(!active||e.getAttribute('data-cat')===active)?'':'none'});
+  }
+  chips.forEach(function(c){c.addEventListener('click',function(){
+    var f=c.getAttribute('data-f');apply(active===f?null:f);
   })});
   var auds=document.querySelectorAll('audio');
   auds.forEach(function(a){a.addEventListener('play',function(){auds.forEach(function(o){if(o!==a)o.pause()})})});
-  document.querySelectorAll('a[href^="#ev-"]').forEach(function(a){a.addEventListener('click',function(){
+  // timeline markers, "loudest moments" and "what you said" links: jump to the event and play its clip
+  document.querySelectorAll('a[href^="#ev-"]').forEach(function(a){a.addEventListener('click',function(ev){
     var id=a.getAttribute('href').slice(1),el=document.getElementById(id);if(!el)return;
-    active=null;chips.forEach(function(x){x.classList.remove('on')});evs.forEach(function(e){e.style.display=''});
+    ev.preventDefault();
+    apply(null);
     el.classList.add('flash');setTimeout(function(){el.classList.remove('flash')},2500);
+    try{el.scrollIntoView({behavior:'smooth',block:'center'})}catch(e){el.scrollIntoView()}
+    var au=el.querySelector('audio');
+    if(au){try{au.currentTime=0}catch(e){}
+      var p=au.play();if(p&&p.catch)p.catch(function(){});   // blocked autoplay: the player is still visible
+    }
+    if(history.replaceState)history.replaceState(null,'','#'+id);
   })});
 })();
 """
@@ -188,8 +202,13 @@ def _timeline_svg(s: dict) -> str:
 def _event_card(e: dict) -> str:
     c = color(e["category"])
     labels = ", ".join(f'{esc(l["label"])} {int(l["score"] * 100)}%' for l in e["top_labels"][:3])
-    tr = f'<div class="tr">&ldquo;{esc(e["transcript"])}&rdquo;</div>' if e.get("transcript") else ""
-    audio = f'<audio controls preload="none" src="{esc(e["clip"])}"></audio>' if e.get("clip") else ""
+    lang = e.get("language")
+    tag = f'<span class="lang" title="detected language">{esc(lang.upper())}</span>' if (lang and e.get("transcript")) else ""
+    tr = f'<div class="tr" dir="auto">{tag}&ldquo;{esc(e["transcript"])}&rdquo;</div>' if e.get("transcript") else ""
+    audio = ""
+    if e.get("clip"):
+        mime = "audio/mp4" if str(e["clip"]).endswith(".m4a") else "audio/mpeg"
+        audio = f'<audio controls preload="none" playsinline src="{esc(e["clip"])}" type="{mime}"></audio>'
     return (f'<article class="ev" id="ev-{e["id"]}" data-cat="{esc(e["category"])}" style="--c:{c}">'
             f'<div class="ev-h"><span class="cat">{esc(e["category"])}</span>'
             f'<span class="t">{esc(e["clock"])}</span><span class="m">+{fmt_offset(e["start_s"])} into the night</span></div>'
@@ -230,18 +249,20 @@ def render_night(s: dict) -> str:
     # timeline
     h.append('<h2>Timeline</h2><div class="tl">' + _timeline_svg(s) + '</div>')
     h.append('<div class="note">Blue = loudest moment in each ' + f'{int(s["curve"]["bin_s"])}' + ' s, dashed yellow = background noise level. '
-             'Coloured bars are detected sounds &ndash; tap one to jump to it. Scroll sideways on a phone.</div>')
+             'Coloured bars are detected sounds &ndash; tap one to jump to it and play its clip. Scroll sideways on a phone.</div>')
 
     # what you said
     said = [e for e in s["events"] if e.get("transcript")]
     if said:
         h.append('<h2>What you said</h2><div class="panel">' + "".join(
-            f'<div class="say"><time>{esc(e["clock"])}</time><div><a href="#ev-{e["id"]}" style="color:inherit">&ldquo;{esc(e["transcript"])}&rdquo;</a></div></div>'
+            f'<div class="say"><time>{esc(e["clock"])}</time><div dir="auto" class="tx"><a href="#ev-{e["id"]}" style="color:inherit">{('<span class="lang">' + esc(e["language"].upper()) + '</span>') if e.get("language") else ""}&ldquo;{esc(e["transcript"])}&rdquo;</a></div></div>'
             for e in said) + '</div>')
 
     # events
+    talk_btn = (f'<button class="chip onlytalk" data-f="Talking" style="--c:{color("Talking")}">&#9654; Talking only &middot; {cats["Talking"]["count"]}</button>'
+                if "Talking" in cats else "")
     h.append('<h2>All events</h2><div class="chips">' + "".join(
-        f'<button class="chip" data-f="{esc(c)}" style="--c:{color(c)}">{esc(c)} &middot; {v["count"]}</button>' for c, v in cats.items()) + '</div>')
+        f'<button class="chip" data-f="{esc(c)}" style="--c:{color(c)}">{esc(c)} &middot; {v["count"]}</button>' for c, v in cats.items()) + talk_btn + '</div>')
     h.append('<div id="events">' + "".join(_event_card(e) for e in s["events"]) + '</div>' if s["events"] else '')
     rt = s["runtime"]
     foot = (f'Analysed with {esc(s["classifier"])}; speech-to-text: {esc(s["transcription"] or "off")}. '

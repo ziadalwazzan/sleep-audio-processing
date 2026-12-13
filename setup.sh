@@ -3,7 +3,8 @@
 #
 #   ./setup.sh                      # everything (apt packages, venv, models, whisper.cpp)
 #   SKIP_WHISPER=1 ./setup.sh       # no speech-to-text (much faster, nothing to compile)
-#   WHISPER_MODELS="tiny.en tiny" ./setup.sh   # which whisper models to download (default both)
+#   WHISPER_MODELS="tiny tiny.en" ./setup.sh   # which whisper models to download (default both; "tiny" is the multilingual default)
+#   WHISPER_MODELS="tiny tiny.en base" ./setup.sh   # also fetch "base" (optional upgrade, better Arabic, about twice the time)
 #
 # Safe to re-run: finished steps are skipped.
 set -euo pipefail
@@ -104,7 +105,21 @@ else
       build -DGGML_NATIVE=OFF || warn "whisper.cpp could not be built. The analyzer still works without it (--no-transcribe)."
     fi
     BIN="$(find "$OBJ" -name whisper-cli -type f -perm -u+x 2>/dev/null | head -1)"
-    if [ -n "$BIN" ]; then install -m755 "$BIN" bin/whisper-cli; rm -rf "$OBJ"; echo "installed bin/whisper-cli"; fi
+    if [ -n "$BIN" ]; then install -m755 "$BIN" bin/whisper-cli; echo "installed bin/whisper-cli"; fi
+    if [ -x bin/whisper-cli ]; then
+      # small helper that reports the probability of every language (used to keep auto-detection within Arabic/English)
+      nice cmake --build "$OBJ" -j"$JOBS" --target whisper >/dev/null 2>&1 || true
+      if scripts/build-langdet.sh third_party/whisper.cpp "$OBJ"; then echo "installed bin/whisper-langdet"; else warn "language helper could not be built; auto language detection will not be restricted to Arabic/English"; fi
+    fi
+    rm -rf "$OBJ"
+  fi
+  if [ -x bin/whisper-cli ] && [ ! -x bin/whisper-langdet ] && [ -d third_party/whisper.cpp ]; then
+    # whisper-cli was already there (upgrade of an older install): build the helper on its own
+    say "Building the language-detection helper"
+    OBJ="third_party/whisper.cpp/cmake-out"
+    JOBS=2; [ "$MEM_KB" -lt 1500000 ] && JOBS=1
+    if cmake -S third_party/whisper.cpp -B "$OBJ" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF >/dev/null 2>&1 && nice cmake --build "$OBJ" -j"$JOBS" --target whisper >/dev/null 2>&1 && scripts/build-langdet.sh third_party/whisper.cpp "$OBJ"; then echo "installed bin/whisper-langdet"; else warn "language helper could not be built; auto language detection will not be restricted to Arabic/English"; fi
+    rm -rf "$OBJ"
   fi
 fi
 

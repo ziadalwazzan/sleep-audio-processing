@@ -20,8 +20,9 @@ them where the report is. Everything you need is below. Do not improvise other t
    Anything 8 dB above the floor is a sound event; nearby ones merge (1.5 s), blips < 0.3 s are dropped, 0.5 s padding is kept.
 3. A second streaming pass cuts each event out; **YAMNet (TFLite)** labels it (521 AudioSet classes mapped to friendly categories,
    scored by the best frames of the event); the event is saved as a short mp3 clip.
-4. Events that look like speech go through **whisper.cpp** (tiny model) for a transcript. Optional; skipped if not installed.
-5. A self-contained, offline, phone-friendly `index.html` + `summary.json` are written per night; an index page lists all nights.
+4. Events that look like speech go through **whisper.cpp** for a transcript. Default: the multilingual `tiny` model with **automatic language detection per clip, restricted to Arabic or English** (Ziad talks in his sleep in both). The detected language is stored per event and shown as an `AR` / `EN` tag; Arabic text is rendered right-to-left. Optional; skipped if not installed.
+5. Every event, speech or not, gets a short clip (mp3, or AAC/.m4a) written **before** transcription, so a missing, failing or empty transcription never removes the clip. In the report, tapping a marker on the timeline jumps to the event and plays its clip, and a **Talking only** button filters the list.
+6. A self-contained, offline, phone-friendly `index.html` + `summary.json` are written per night; an index page lists all nights.
 
 ### 1. Setup (once)
 
@@ -30,14 +31,16 @@ them where the report is. Everything you need is below. Do not improvise other t
     ./setup.sh
 
 - `setup.sh` uses `sudo apt-get` (ffmpeg, python3-venv, build-essential, cmake, git, curl), creates `.venv`, installs numpy and a TFLite runtime,
-  downloads the YAMNet model (4 MB) and two quantised whisper models (tiny.en + multilingual tiny, ~32 MB each), then **compiles whisper.cpp**.
+  downloads the YAMNet model (4 MB) and two quantised whisper models (multilingual tiny + tiny.en, ~32 MB each), then **compiles whisper.cpp** and a small language-detection helper (`bin/whisper-langdet`).
 - On a **Pi 3B the whisper.cpp compile takes roughly 20-40 minutes** (single job, to fit in 1 GB RAM). Run it in the background / with `nohup`
   and wait; do not kill it. If you only want sounds without transcripts, run `SKIP_WHISPER=1 ./setup.sh` (about 5 minutes).
 - Re-running `./setup.sh` is safe; finished steps are skipped.
 - It ends with `./sleep-sounds doctor`. All lines must say `[ok]` except whisper.cpp, which may say `[--]` if you skipped it.
 - Set the time zone once so clock times in the report are right: `sudo timedatectl set-timezone Asia/Kuwait` (or pass `--tz Asia/Kuwait` / set `SLEEP_TZ=Asia/Kuwait`).
-- If the user speaks **Arabic** (or anything other than English) in their sleep, use the multilingual model:
-  `export SLEEP_WHISPER_MODEL=tiny SLEEP_WHISPER_LANGUAGE=auto` (or `ar`) or pass `--whisper-model tiny --language ar`. `tiny.en` (default) is English only and a bit more accurate for English.
+- **Languages:** by default the multilingual `tiny` model is used and the language is detected **for each clip**. If whisper's best guess is neither Arabic nor English, the helper compares the Arabic and English probabilities and the clip is transcribed again in whichever of the two is higher
+  (disable the restriction with `--no-restrict-language` or `SLEEP_WHISPER_RESTRICT=0`; `--language auto --no-restrict-language` gives whisper's unrestricted choice). If the helper is missing, plain auto is used.
+- **English-only mode** (as before): `SLEEP_WHISPER_MODEL=tiny.en SLEEP_WHISPER_LANGUAGE=en ./sleep-sounds process FILE`, or `--whisper-model tiny.en --language en`. Force Arabic only: `--language ar`.
+- **Optional upgrade:** `base` (multilingual) is more accurate, especially for Arabic, but about twice as slow as `tiny`. Not the default because of the Pi 3B. To use it: `WHISPER_MODELS="tiny tiny.en base" ./setup.sh`, then `SLEEP_WHISPER_MODEL=base ./sleep-sounds process FILE`.
 
 32-bit vs 64-bit Raspberry Pi OS (check with `dpkg --print-architecture`; `armhf` = 32-bit, `arm64` = 64-bit): both are handled by setup.sh.
 64-bit installs `ai-edge-litert` (falls back to `tflite-runtime`); 32-bit installs `tflite-runtime` with `numpy<2` (the only TFLite wheels that exist for armv7).
@@ -85,7 +88,7 @@ The files are plain static HTML in `data/reports/`, so you can also just open `d
 | `data/reports/<night>/summary.json` | all numbers + every event (category, confidence, time, duration, transcript, top YAMNet labels) + the loudness curve |
 | `data/reports/<night>/clips/NNNN.mp3` | short padded clip for each event |
 | `data/inbox/ processed/ failed/` | for `watch` mode |
-| `models/`, `bin/whisper-cli`, `.venv/`, `third_party/` | installed by setup.sh (not in git) |
+| `models/`, `bin/whisper-cli`, `bin/whisper-langdet`, `.venv/`, `third_party/` | installed by setup.sh (not in git) |
 
 Override the data location with `SLEEP_DATA_DIR=/mnt/usb/sleep ./sleep-sounds ...` (put it on a USB drive if the SD card is small: ~3 MB of clips per night, plus the recording itself, which is ~250-500 MB).
 You can delete the original recording after a successful run if space is tight (the clips and report are self-sufficient).
@@ -99,8 +102,10 @@ Measured on an x86 test box (not a Pi), plus conservative estimates for a Pi 3B 
 | Pass 1: decode + loudness + events | 32 s | 4-8 min |
 | Pass 2: decode again, classify, write clips | 130 s for 1500 events (stress case) | 5 min decode + ~1 s per event: 10-25 min |
 | Whisper tiny.en q5_1, per second of speech | ~0.3 s | ~3 s (so 1 min of sleep talk = ~3 min) |
+| Whisper tiny (multilingual) with auto language, same clips | ~2x tiny.en (see below) | ~6 s per second of speech |
 | **Total, typical night (100-300 events, 1-3 min speech)** | | **about 15-35 min** |
 
+- **tiny vs tiny.en speed:** whisper.cpp runs the encoder twice in auto mode (once to detect the language, once to transcribe). Measured on one x86 core, 11 English clips: tiny.en 15.7 s, multilingual tiny with `-l en` 15.9 s, multilingual tiny with `-l auto` 29.1 s. So the multilingual model itself costs nothing extra; **automatic language detection roughly doubles transcription time**. The Arabic/English restriction only adds work for clips detected as some other language (one detection pass plus one re-transcription). Transcription is usually a small part of a night, so expect a few extra minutes, not double the total.
 - A ceiling protects the Pi: at most 600 s of speech clips are transcribed (`--max-transcribe`), at most 1500 events are kept (loudest first).
 - **Peak RAM:** the Python process stays at ~60-70 MB; whisper-cli adds ~130 MB while it runs (they do not overlap much). Total stays under ~250 MB. Safe for 1 GB. ffmpeg uses ~30 MB.
 - **CPU:** the process lowers its own priority (nice 10, idle I/O class) and uses 2 threads for TFLite and whisper, so the agent keeps running; it will still be busy for the duration.
@@ -118,7 +123,7 @@ Measured on an x86 test box (not a Pi), plus conservative estimates for a Pi 3B 
 - **whisper.cpp build failed or the Pi ran out of memory** while compiling: add temporary swap (`sudo dphys-swapfile swapoff && sudo sed -i 's/^CONF_SWAPSIZE=.*/CONF_SWAPSIZE=1024/' /etc/dphys-swapfile && sudo dphys-swapfile setup && sudo dphys-swapfile swapon`),
   delete `third_party/whisper.cpp/cmake-out` and re-run `./setup.sh`. setup.sh already retries once without CPU auto-detection. Last resort: `SKIP_WHISPER=1 ./setup.sh` and use `--no-transcribe`.
 - **Transcripts missing**: `doctor` must show a whisper.cpp binary and model; speech events need the "Talking" label (or a speech score >= 0.3); empty transcript = nothing intelligible (whisper's "[BLANK_AUDIO]" style output is dropped on purpose).
-- **Transcript is gibberish / wrong language**: tiny models are small. English: `--whisper-model tiny.en`; other languages: `--whisper-model tiny --language <code>`. Quiet mumbling is hard even for large models; the audio clip is always there to listen to.
+- **Transcript is gibberish / wrong language**: tiny models are small. Check the `AR`/`EN` tag. English only: `--whisper-model tiny.en --language en`. Wrong language on Arabic: try `--language ar`, or the `base` model. Quiet mumbling is hard even for large models; the audio clip is always there to listen to.
 - **Too many / too few events**: change `--margin-db` (see above). A fan or AC turning on shows as one long event until the noise floor adapts (~2-3 min).
 - **Wrong clock times**: see "A new recording arrived" (`--start`, `--tz`).
 - **Phone cannot open the URL**: same network? `hostname -I` for the Pi's IP; try the printed `.local` name; firewall: `sudo ufw allow 8080` if ufw is on.
@@ -129,7 +134,8 @@ Measured on an x86 test box (not a Pi), plus conservative estimates for a Pi 3B 
 
 - Finding sounds is reliable (it is just "louder than the room"). Labelling uses a small general-purpose sound model (YAMNet), so it is good at **snoring, speech, coughs** and weaker at
   laughing, sneezes, breathing and especially movement/rustle, which often end up as "Other noise" or a neighbouring label. Each event shows the top raw YAMNet labels and a confidence (not a calibrated probability), and has a clip to listen to.
-- Whisper tiny transcribes clear speech well and mumbling poorly. Treat transcripts as hints.
+- Whisper tiny transcribes clear speech well and mumbling poorly. Treat transcripts as hints. Language detection on clear speech was reliable in the synthetic tests, but mumbled speech can be detected as the wrong language; the clip is always there to listen to.
+- The clips matter more than the transcripts: every event has one, and it is kept even if transcription fails.
 - Loud snoring can be labelled "Breathing/Gasp" occasionally, and sleep-talking can look like "Other noise" when it is very quiet.
 - This is **not a medical device** (no apnea detection or diagnosis).
 

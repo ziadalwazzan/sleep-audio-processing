@@ -18,11 +18,21 @@ ESC_CLASS = {"Snoring": "snoring", "Cough": "coughing", "Sneeze": "sneezing", "L
              "Movement/Rustle": "footsteps", "Breathing/Gasp": "breathing"}
 META = "https://raw.githubusercontent.com/karolpiczak/ESC-50/master/meta/esc50.csv"
 SENTENCES = [
-    "I forgot to turn off the oven.",
-    "Please don't leave without me.",
-    "Did you remember to call the doctor tomorrow morning?",
-    "No, no, put it back on the table.",
+    ("en", "I forgot to turn off the oven."),
+    ("en", "Please don't leave without me."),
+    ("en", "Did you remember to call the doctor tomorrow morning?"),
+    ("en", "No, no, put it back on the table."),
 ]
+AR_SENTENCES = [   # Arabic sleep-talk, spoken by the offline Piper voice ar_JO-kareem-medium when available, else espeak-ng
+    "أنا نسيت أن أغلق الفرن",
+    "من فضلك لا تتركني وحدي هنا",
+    "أين وضعت المفاتيح؟ أريد أن أنام الآن",
+]
+# Optional, more natural Arabic voice (not part of the repo). Point these at a piper install to use it:
+#   PIPER_BIN=/path/to/piper  PIPER_AR_MODEL=/path/to/ar_JO-kareem-medium.onnx
+import os, shutil
+PIPER_BIN = os.environ.get("PIPER_BIN") or shutil.which("piper") or ("/tmp/piper-venv/bin/piper" if os.path.exists("/tmp/piper-venv/bin/piper") else None)
+PIPER_AR_MODEL = os.environ.get("PIPER_AR_MODEL", "/tmp/piper-voices/ar_JO-kareem-medium.onnx")
 
 
 def ffmpeg_to_f32(path):
@@ -89,11 +99,20 @@ def get_clip(label, cache, rng, k=0):
     return synth(label, rng), "synthetic"
 
 
-def speech(text, tmp):
+def speech(text, tmp, lang="en"):
     wav = Path(tmp) / "s.wav"
-    subprocess.run(["espeak-ng", "-v", "en-us", "-s", "135", "-p", "35", "-w", str(wav), text], check=True)
+    if lang == "ar" and PIPER_BIN and os.path.exists(PIPER_AR_MODEL):
+        subprocess.run([PIPER_BIN, "-m", PIPER_AR_MODEL, "-f", str(wav)], input=text.encode(), check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        speech.ar_engine = "piper " + Path(PIPER_AR_MODEL).stem
+    elif lang == "ar":
+        subprocess.run(["espeak-ng", "-v", "ar", "-s", "130", "-w", str(wav), text], check=True)
+        speech.ar_engine = "espeak-ng ar"
+    else:
+        subprocess.run(["espeak-ng", "-v", "en-us", "-s", "135", "-p", "35", "-w", str(wav), text], check=True)
     x = ffmpeg_to_f32(wav)
     return x / np.abs(x).max()
+speech.ar_engine = None
 
 
 def main():
@@ -127,26 +146,30 @@ def main():
 
     plan = [  # (second, label, level in dB of the peak)
         (30, "Talking", -24), (62, "Snoring", -20), (72, "Snoring", -20), (82, "Snoring", -22),
-        (118, "Cough", -22), (125, "Cough", -24), (160, "Talking", -25), (205, "Sneeze", -22),
+        (118, "Cough", -22), (125, "Cough", -24), (140, "Talking-ar", -24), (160, "Talking", -25), (205, "Sneeze", -22),
         (240, "Movement/Rustle", -26), (282, "Laughing", -24), (310, "Talking", -23),
+        (330, "Talking-ar", -25),
         (350, "Snoring", -21), (360, "Snoring", -21), (370, "Snoring", -21), (381, "Snoring", -21),
+        (400, "Talking-ar", -24),
         (425, "Breathing/Gasp", -26), (445, "Talking", -26),
     ]
     if a.auto:
-        order = ["Snoring", "Cough", "Talking", "Sneeze", "Laughing", "Movement/Rustle", "Breathing/Gasp", "Snoring", "Talking"]
+        order = ["Snoring", "Cough", "Talking", "Sneeze", "Laughing", "Movement/Rustle", "Breathing/Gasp", "Snoring", "Talking-ar"]
         plan, t, i = [], 20.0, 0
         while t + 14 < a.minutes * 60:
             plan.append((round(t, 1), order[i % len(order)], float(rng.integers(-28, -20))))
             t += float(rng.uniform(18, 30)); i += 1
     counters = {}
     stexts = iter(SENTENCES * 40)
+    artexts = iter(AR_SENTENCES * 40)
     with tempfile.TemporaryDirectory() as tmp:
         for at, label, db in plan:
             if at + 12 > a.minutes * 60:
                 continue
-            if label == "Talking":
-                text = next(stexts)
-                place(speech(text, tmp), at, label, db, text)
+            if label in ("Talking", "Talking-ar"):
+                lang, text = ("ar", next(artexts)) if label == "Talking-ar" else next(stexts)
+                place(speech(text, tmp, lang), at, "Talking", db, text)
+                truth[-1]["lang"] = lang
             else:
                 k = counters[label] = counters.get(label, -1) + 1
                 x, src = get_clip(label, cache, rng, k) if not a.no_esc50 else (synth(label, rng), "synthetic")
@@ -160,7 +183,8 @@ def main():
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(wavp), "-c:a", "aac", "-b:a", "64k", "-ar", "44100",
                         "-metadata", "creation_time=2026-12-11T20:15:00Z", str(a.out)], check=True)
     truth.sort(key=lambda t: t["start_s"])
-    Path(str(a.out) + ".truth.json").write_text(json.dumps({"events": truth, "sources": sources}, indent=1))
+    sources["arabic_tts"] = speech.ar_engine
+    Path(str(a.out) + ".truth.json").write_text(json.dumps({"events": truth, "sources": sources}, indent=1, ensure_ascii=False))
     print(f"wrote {a.out} ({a.minutes} min, {len(truth)} planted sounds)")
 
 

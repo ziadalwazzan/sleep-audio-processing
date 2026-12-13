@@ -83,5 +83,32 @@ class MiscTests(unittest.TestCase):
         self.assertEqual(dt, datetime(2026, 12, 12, 1, 30, tzinfo=dt.tzinfo))
 
 
+class LanguageChoiceTests(unittest.TestCase):
+    def test_restricted_choice(self):
+        from sleepsounds.transcribe import choose_language
+        self.assertEqual(choose_language("ar", {"ar": 0.9, "en": 0.05}), "ar")
+        self.assertEqual(choose_language("en", {"ar": 0.2, "en": 0.6}), "en")
+        self.assertEqual(choose_language("fr", {"fr": 0.9, "ar": 0.01, "en": 0.05}), "en")
+        self.assertEqual(choose_language("fa", {"fa": 0.5, "ar": 0.3, "en": 0.05}), "ar")
+        self.assertEqual(choose_language("ur", {"ur": 0.5, "ar": 0.2, "en": 0.2}), "ar")   # tie -> Arabic (first allowed)
+
+    def test_defaults_and_overrides(self):
+        import os
+        from sleepsounds.config import Config
+        saved = {k: os.environ.pop(k, None) for k in ("SLEEP_WHISPER_MODEL", "SLEEP_WHISPER_LANGUAGE")}
+        try:
+            c = Config()
+            self.assertEqual((c.whisper_model, c.whisper_language), ("tiny", "auto"))
+            os.environ["SLEEP_WHISPER_MODEL"] = "tiny.en"
+            os.environ["SLEEP_WHISPER_LANGUAGE"] = "en"
+            c = Config()
+            self.assertEqual((c.whisper_model, c.whisper_language), ("tiny.en", "en"))
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+
 if __name__ == "__main__":
     unittest.main()
